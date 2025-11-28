@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Coin Collector</title>
+    <style>
+        body { background: #222; display: flex; flex-direction: column; align-items: center; margin: 0; color: white; font-family: sans-serif; }
+        canvas { background: #000; border: 2px solid #555; }
+    </style>
+</head>
+<body>
+    <h2>Score: <span id="score">0</span></h2>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+    <script>
+        const socket = new WebSocket('ws://localhost:8080');
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreSpan = document.getElementById('score');
+
+        let myId = null;
+        let coins = [];
+        
+        // --- INTERPOLATION STATE ---
+        let serverUpdates = []; // Buffer to store snapshots
+        const BUFFER_DELAY = 100; // Render 100ms in the past (to ensure we have data)
+
+        // Input State
+        const inputs = { w: false, a: false, s: false, d: false };
+
+        socket.addEventListener('message', (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'init') {
+                myId = data.id;
+            }
+            
+            if (data.type === 'update') {
+                // INSTEAD of overwriting 'players' immediately, we push to a buffer
+                serverUpdates.push(data);
+                
+                // Keep buffer small (remove old updates we don't need anymore)
+                if(serverUpdates.length > 30) {
+                    serverUpdates.shift();
+                }
+
+                // Always update coins immediately (they don't move, so no interpolation needed)
+                coins = data.coins;
+                
+                // Update Score immediately for responsiveness
+                if (data.players[myId]) {
+                    scoreSpan.innerText = data.players[myId].score;
+                }
+            }
+        });
+
+        // --- INPUT HANDLING (Kept same as before) ---
+        function sendInput() {
+            const payload = JSON.stringify({ type: 'input', state: inputs });
+            setTimeout(() => {
+                if(socket.readyState === WebSocket.OPEN) socket.send(payload);
+            }, 200); 
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'w') inputs.w = true;
+            if (e.key === 'a') inputs.a = true;
+            if (e.key === 's') inputs.s = true;
+            if (e.key === 'd') inputs.d = true;
+            sendInput();
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.key === 'w') inputs.w = false;
+            if (e.key === 'a') inputs.a = false;
+            if (e.key === 's') inputs.s = false;
+            if (e.key === 'd') inputs.d = false;
+            sendInput();
+        });
+
+        // --- INTERPOLATION HELPER ---
+        // Returns the interpolated position of all players
+        function getInterpolatedState() {
+            // We render at "Current Time - 100ms"
+            // Since we don't have synchronized clocks, we base it on the latest server timestamp we have.
+            // We want to be 100ms behind the LATEST packet we received.
+            if (serverUpdates.length < 2) return null;
+
+            const latestPacket = serverUpdates[serverUpdates.length - 1];
+            const renderTime = latestPacket.t - BUFFER_DELAY;
+
+            // Find the two packets that sandwich this renderTime
+            // We look for:  Update_A (older)  <-- renderTime -->  Update_B (newer)
+            let previousSnapshot = null;
+            let nextSnapshot = null;
+
+            for (let i = serverUpdates.length - 1; i >= 0; i--) {
+                if (serverUpdates[i].t <= renderTime) {
+                    previousSnapshot = serverUpdates[i];
+                    nextSnapshot = serverUpdates[i + 1];
+                    break;
+                }
+            }
+
+            // If we can't find a sandwich, just return the latest (fallback)
+            if (!previousSnapshot || !nextSnapshot) {
+                return latestPacket.players;
+            }
+
+            // MATH: Calculate the percentage (t) between the two snapshots
+            // Example: Prev=1000ms, Next=1100ms, Render=1050ms. Ratio = 0.5 (50%)
+            const timeTotal = nextSnapshot.t - previousSnapshot.t;
+            const timeElapsed = renderTime - previousSnapshot.t;
+            const ratio = timeElapsed / timeTotal;
+
+            // Now Interpolate every player
+            const interpolatedPlayers = {};
+            
+            for (const id in nextSnapshot.players) {
+                const p1 = previousSnapshot.players[id];
+                const p2 = nextSnapshot.players[id];
+
+                // If player existed in both frames, interpolate!
+                if (p1 && p2) {
+                    interpolatedPlayers[id] = {
+                        x: p1.x + (p2.x - p1.x) * ratio, // Lerp X
+                        y: p1.y + (p2.y - p1.y) * ratio, // Lerp Y
+                        color: p2.color,
+                        score: p2.score
+                    };
+                } else {
+                    // Player just joined or left, snap to latest
+                    interpolatedPlayers[id] = p2;
+                }
+            }
+
+            return interpolatedPlayers;
+        }
+
+        // --- RENDER LOOP ---
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. Calculate positions based on history
+            const playersToDraw = getInterpolatedState();
+
+            // 2. Draw Coins
+            ctx.fillStyle = 'gold';
+            coins.forEach(coin => {
+                ctx.beginPath();
+                ctx.arc(coin.x + 10, coin.y + 10, 10, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // 3. Draw Players
+            if (playersToDraw) {
+                for (const id in playersToDraw) {
+                    const p = playersToDraw[id];
+                    ctx.fillStyle = p.color;
+                    ctx.fillRect(p.x, p.y, 20, 20);
+                    
+                    if (id == myId) {
+                        ctx.strokeStyle = 'white';
+                        ctx.strokeRect(p.x - 2, p.y - 2, 24, 24);
+                    }
+                }
+            }
+
+            requestAnimationFrame(draw);
+        }
+        draw();
+
+    </script>
+</body>
+</html>
