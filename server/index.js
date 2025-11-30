@@ -12,7 +12,7 @@ const DASH_COOLDOWN = 90;
 const BULLET_SPEED = 12;
 const MAX_BULLETS = 6;
 const MAP_SIZE = { width: 800, height: 600 };
-const WIN_SCORE = 25; // Target score
+const WIN_SCORE = 5; // Target score
 const METEOR_SPEED = 4;
 
 // --- STATE ---
